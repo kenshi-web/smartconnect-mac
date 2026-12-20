@@ -1,0 +1,68 @@
+name: Build SmartConnect macOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Inspect runner toolchain and disk space
+        run: |
+          sw_vers
+          xcode-select -p
+          swift --version
+          rustc --version
+          cargo --version
+          python3 --version
+          df -h
+
+      - name: Install Homebrew build dependencies
+        run: |
+          brew install gstreamer libnice-gstreamer pkg-config
+
+      - name: Build SmartConnect.app
+        run: |
+          chmod +x build-app.sh
+          ./build-app.sh
+
+      - name: Verify signature and bundled minimum macOS versions
+        run: |
+          APP="dist/SmartConnect.app"
+          test -d "$APP"
+
+          echo "Verifying ad-hoc code signature..."
+          codesign --verify --deep --strict "$APP"
+
+          echo "Scanning minos for all bundled binaries and plugins..."
+          find "$APP/Contents" -type f \( -name "*.dylib" -o -name "*.so" -o -perm -111 \) -print0 | \
+            while IFS= read -r -d '' f; do
+              ver=$(otool -l "$f" 2>/dev/null | awk '/cmd LC_BUILD_VERSION/{flag=1} flag && /minos/{print $2; exit}')
+              [ -n "$ver" ] && printf '%-6s %s\n' "$ver" "${f#$APP/Contents/}"
+            done | sort -V | tee /tmp/minos-report.txt
+
+          test -s /tmp/minos-report.txt
+          echo "--- Highest minos versions found ---"
+          tail -n 10 /tmp/minos-report.txt
+
+          if awk -F. '($1+0) > 26 { bad=1; print "TOO NEW:", $0 } END { exit !bad }' /tmp/minos-report.txt; then
+            echo "::error::Bundled binary or library targets macOS newer than 26!"
+            exit 1
+          fi
+
+      - name: Package .app bundle (preserving symlinks and permissions)
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent dist/SmartConnect.app SmartConnect-macOS-arm64.zip
+          ls -lh SmartConnect-macOS-arm64.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          path: SmartConnect-macOS-arm64.zip
+          archive: false
